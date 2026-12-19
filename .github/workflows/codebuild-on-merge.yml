@@ -1,0 +1,52 @@
+name: Start CodeBuild after PR merge
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  start-codebuild:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the buildspec repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.BUILDSPEC_REPOSITORY }}
+          ref: ${{ vars.BUILDSPEC_REF }}
+          token: ${{ secrets.BUILDSPEC_REPO_TOKEN || github.token }}
+          path: repo-a
+          persist-credentials: false
+
+      - name: Verify the buildspec exists
+        env:
+          BUILDSPEC_PATH: ${{ vars.BUILDSPEC_PATH }}
+        run: test -f "repo-a/$BUILDSPEC_PATH"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Start CodeBuild
+        env:
+          BUILDSPEC_PATH: ${{ vars.BUILDSPEC_PATH }}
+          CODEBUILD_PROJECT_NAME: ${{ vars.CODEBUILD_PROJECT_NAME }}
+          MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          jq -n \
+            --arg projectName "$CODEBUILD_PROJECT_NAME" \
+            --arg sourceVersion "$MERGE_COMMIT_SHA" \
+            --rawfile buildspec "repo-a/$BUILDSPEC_PATH" \
+            '{projectName: $projectName, sourceVersion: $sourceVersion, buildspecOverride: $buildspec}' \
+            > "$RUNNER_TEMP/codebuild-request.json"
+
+          aws codebuild start-build \
+            --cli-input-json "file://$RUNNER_TEMP/codebuild-request.json"
